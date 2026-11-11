@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Fixed
+- SQLite schema roundtrips now retain column/composite UNIQUE constraints, ordered
+  composite primary keys, CHECK constraints, expression/partial/sorted indexes,
+  and SQL string/expression defaults.
+- Column changes rebuild tables rather than reporting success for skipped SQL.
+  Rebuilds retain data, triggers, views and AUTOINCREMENT high-water marks.
+- SQLite migrations acquire a write lock before introspection, apply one
+  transaction, check foreign keys before commit, and roll back on errors.
+- The programmatic API is bundled and exported at `sr-db-sync/api`.
+- Current TypeScript/Bun types and optional interactive prompt values are checked.
+
+### Added
+- Adapter option `allowDestructive: false` refuses removed columns inside the
+  transaction, for unattended deployment use.
+- SQLite regression tests for real snapshot/restore, constraint enforcement,
+  data preservation, failed upgrades and idempotence.
+
 ## [v1.0.23]
 
 ### Changed

@@ -231,7 +231,7 @@ describe('migrateCommand', () => {
     expect(stdout).toMatch(/\x1b\[1mCREATE\x1b\[0m/);
   });
 
-  it('should handle DROP COLUMN and CREATE INDEX in dry-run', async () => {
+  it('should handle table rebuild and CREATE INDEX in dry-run', async () => {
     const dbPath = testPath('test.db');
     const dbmlPath = testPath('schema.dbml');
 
@@ -255,8 +255,8 @@ describe('migrateCommand', () => {
     expect(captured.code).toBe(0);
     const plain = stripAnsi(captured.stdout.join('\n'));
     expect(plain).toContain('EXIT OK [dry-run:');
-    expect(plain).toContain('DROP COLUMN');
-    expect(plain).toContain('email');
+    expect(plain).toContain('RENAME TO');
+    expect(plain).toContain('CREATE INDEX');
     expect(plain).toContain('CREATE INDEX');
     expect(plain).toContain('idx_users_name');
   });

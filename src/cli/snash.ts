@@ -262,12 +262,13 @@ async function interactiveSnash(
       placeholder: field.placeholder,
       defaultValue: field.default ?? '',
       validate: field.validate
-        ? (v: string) => {
+        ? (input: string | undefined) => {
+            const v = input ?? "";
             if (field.required && !v.trim()) return `${field.label} is required`;
             return field.validate!(v);
           }
         : field.required
-          ? (v: string) => (!v.trim() ? `${field.label} is required` : undefined)
+          ? (v: string | undefined) => (!v?.trim() ? `${field.label} is required` : undefined)
           : undefined,
     });
 
@@ -444,7 +445,8 @@ async function confirmAndRun(
       const profileName = await prompts.text({
         message: 'Profile name:',
         placeholder: 'prod',
-        validate: (v: string) => {
+        validate: (input: string | undefined) => {
+            const v = input ?? "";
           if (!v.trim()) return 'Profile name is required';
           if (!/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(v))
             return 'Only letters, digits, hyphens, and underscores';

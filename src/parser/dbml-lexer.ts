@@ -50,6 +50,7 @@ export interface Token {
   value: string;
   line: number;
   col: number;
+  quote?: string;
 }
 
 // --- Keyword map ---
@@ -262,7 +263,7 @@ export class DbmlLexer {
       value += ch;
       this.advance();
     }
-    return { type: TokenType.STRING, value, line: startLine, col: startCol };
+    return { type: quote === '"' ? TokenType.IDENTIFIER : TokenType.STRING, value, line: startLine, col: startCol, quote };
   }
 
   private readMultilineString(): Token {

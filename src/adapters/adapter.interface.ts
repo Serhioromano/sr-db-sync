@@ -55,6 +55,7 @@ export interface DatabaseAdapter {
   getViews(): Promise<ViewDef[]>;
   getProcedures(): Promise<ProcedureDef[]>;
   getEnums(): Promise<EnumDef[]>;
+  getChecks?(tableName: string): Promise<string[]>;
 
   // --- Schema migration ---
   // The adapter reads the current schema, compares it with the target,

@@ -401,12 +401,20 @@ function parseColumnSettings(state: ParserState, col: ColumnDef): void {
             state.current().type === TokenType.STRING ||
             state.current().type === TokenType.MULTILINE_STRING
           ) {
-            col.defaultValue = state.advance().value;
+            const value = state.advance();
+            col.defaultValue = value.value;
+            col.defaultKind = value.quote === '`' ? 'expression' : 'string';
           } else if (state.current().type === TokenType.IDENTIFIER) {
             col.defaultValue = state.advance().value;
           } else if (state.current().type === TokenType.NUMBER) {
             col.defaultValue = state.advance().value;
           }
+        }
+        break;
+      case 'check':
+        if (state.current().type === TokenType.COLON) {
+          state.advance();
+          (col.checks ??= []).push(state.advance().value);
         }
         break;
       case 'note':
@@ -557,6 +565,10 @@ function parseIndexSettings(state: ParserState, idx: IndexDef): void {
     const setting = state.advance().value.toLowerCase();
 
     switch (setting) {
+      case 'pk':
+        idx.primaryKey = true;
+        idx.unique = true;
+        break;
       case 'unique':
         idx.unique = true;
         break;

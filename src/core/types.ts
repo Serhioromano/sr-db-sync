@@ -12,6 +12,8 @@ export interface ColumnDef {
   unique: boolean;
   autoIncrement: boolean;
   defaultValue?: string; // 'now()', '0', 'NULL'
+  defaultKind?: 'string' | 'expression';
+  checks?: string[];
   comment?: string;
   enumValues?: string[]; // For MySQL ENUM types
 }
@@ -23,6 +25,10 @@ export interface IndexDef {
   columns: string[]; // ['col1', 'col2']
   unique: boolean;
   type?: string; // 'btree', 'hash'
+  primaryKey?: boolean;
+  constraint?: boolean;
+  /** Exact SQLite DDL for expression, sorted or partial indexes. */
+  sql?: string;
 }
 
 // --- Foreign key definition ---
@@ -74,6 +80,7 @@ export interface TableDefinition {
   indexes: IndexDef[];
   foreignKeys: FKDef[];
   triggers: TriggerDef[];
+  checks?: string[];
 }
 
 // --- DbsExtension: parsed @dbs comments ---
@@ -179,7 +186,8 @@ export type MigrationOpType =
   | 'add_fk'
   | 'drop_fk'
   | 'rebuild'
-  | 'insert_records';
+  | 'insert_records'
+  | 'create_trigger' | 'drop_trigger' | 'create_view' | 'drop_view';
 
 export interface MigrationOp {
   type: MigrationOpType;
@@ -196,6 +204,8 @@ export type MigrationPlan = MigrationOp[];
 export interface MigrateOptions {
   /** Do not execute — just compare schemas and return the plan. */
   dryRun?: boolean;
+  /** Refuse removed columns when false. Useful for unattended deployments. */
+  allowDestructive?: boolean;
   /** If set, insert Records only for these tables. `['*']` means all tables with Records. */
   recordsFilter?: string[];
 }

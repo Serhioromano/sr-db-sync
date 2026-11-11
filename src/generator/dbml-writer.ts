@@ -77,6 +77,13 @@ export function generateDbml(
     lines.push(...writeTable(table));
     lines.push('');
 
+    for (const idx of table.indexes.filter((index) => index.sql)) {
+      lines.push(...formatDbsComment({ type: 'raw', sql: idx.sql! }), '');
+    }
+    for (const [i, condition] of (table.checks ?? []).entries()) {
+      lines.push(...formatDbsComment({ type: 'check', tableName: table.name, name: `check_${i + 1}`, condition }), '');
+    }
+
     // Triggers (from table.triggers, output as @dbs comments after the table)
     for (const trigger of table.triggers) {
       const ext: DbsExtension = {
@@ -184,15 +191,17 @@ function writeTable(table: TableDefinition): string[] {
   lines.push(`Table ${escapeIdentifier(table.name)} {`);
 
   // Columns
+  const compositePk = table.indexes.some((idx) => idx.primaryKey && idx.columns.length > 1);
   for (const col of table.columns) {
-    lines.push(`  ${writeColumn(col)}`);
+    lines.push(`  ${writeColumn(compositePk ? { ...col, primaryKey: false } : col)}`);
   }
 
   // Indexes block
-  if (table.indexes.length > 0) {
+  const indexes = table.indexes.filter((idx) => !idx.sql);
+  if (indexes.length > 0) {
     lines.push('');
     lines.push('  Indexes {');
-    for (const idx of table.indexes) {
+    for (const idx of indexes) {
       lines.push(`    ${writeIndex(idx)}`);
     }
     lines.push('  }');
@@ -234,8 +243,14 @@ function buildColumnSettings(col: ColumnDef): string[] {
   }
   if (col.unique && !col.primaryKey) settings.push('unique');
   if (col.defaultValue !== undefined) {
-    settings.push(`default: ${formatDefaultValue(col.defaultValue)}`);
+    const value = col.defaultKind === 'string'
+      ? `'${escapeString(col.defaultValue)}'`
+      : col.defaultKind === 'expression'
+        ? `\`${col.defaultValue.replace(/`/g, '\\`')}\``
+        : formatDefaultValue(col.defaultValue);
+    settings.push(`default: ${value}`);
   }
+  for (const condition of col.checks ?? []) settings.push(`check: \`${condition.replace(/`/g, '\\`')}\``);
   if (col.comment) {
     settings.push(`note: '${escapeString(col.comment)}'`);
   }
@@ -267,8 +282,9 @@ function formatDefaultValue(dv: string): string {
 
   // Already single-quoted string literal (as returned by SQLite PRAGMA table_info)
   if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
-    return trimmed;
+    return `'${escapeString(trimmed.slice(1, -1).replace(/''/g, "'"))}'`;
   }
+  if (/^CURRENT_(?:TIME|DATE|TIMESTAMP)$/i.test(trimmed) || trimmed.startsWith('(')) return `\`${trimmed}\``;
 
   // Numeric literals
   if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
@@ -299,7 +315,8 @@ function writeIndex(idx: IndexDef): string {
 
   // Settings
   const settings: string[] = [];
-  if (idx.unique) settings.push('unique');
+  if (idx.primaryKey) settings.push('pk');
+  else if (idx.unique) settings.push('unique');
   settings.push(`name: '${escapeString(idx.name)}'`);
   if (idx.type && idx.type !== 'btree') {
     // btree is the default, only output non-btree types

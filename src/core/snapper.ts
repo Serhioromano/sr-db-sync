@@ -94,7 +94,8 @@ export async function snashSnapshot(
           }))
         : foreignKeys;
 
-      tables.push({ name, columns, indexes, foreignKeys: strippedFKs, triggers });
+      const checks = await adapter.getChecks?.(rawName);
+      tables.push({ name, columns, indexes, foreignKeys: strippedFKs, triggers, ...(checks?.length ? { checks } : {}) });
     } catch (err) {
       throw new DbsError({
         code: 'SCHEMA_READ',

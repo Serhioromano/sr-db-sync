@@ -4,7 +4,7 @@
 //
 // Uses bun:sqlite (built-in) — requires Bun runtime.
 
-import { Database } from 'bun:sqlite';
+import { Database, type SQLQueryBindings } from 'bun:sqlite';
 import { basename, extname } from 'node:path';
 import type {
   ColumnDef,
@@ -21,12 +21,9 @@ import type {
   MigrateOptions,
   RecordData,
 } from '../core/types.js';
-import type {
-  DatabaseAdapter,
-  DsnField,
-  ConnectOptions,
-} from './adapter.interface.js';
+import type { DatabaseAdapter, DsnField, ConnectOptions } from './adapter.interface.js';
 import { DbsError } from '../utils/errors.js';
+import { readChecks, sqlDefault, quoteId, canonicalSql, splitSqlStatements } from './sqlite-ddl.js';
 
 // ============================================================
 // Helpers
@@ -50,87 +47,24 @@ function normaliseColumnType(raw: string): string {
 }
 
 /**
- * Extract column names from a SQLite CREATE TABLE statement.
- * Used to resolve index column names from PRAGMA index_info (which gives cid).
- */
-function parseCreateTableColumns(sql: string): string[] {
-  // Match the column definitions inside parentheses
-  // Find the first '(' after CREATE TABLE ... and match column names
-  const match = sql.match(/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:".*?"|`.*?`|\[.*?\]|\w+)\s*\((.+)\)\s*$/is);
-  if (!match) return [];
-
-  const body = match[1];
-  const columns: string[] = [];
-
-  let depth = 0;
-  let current = '';
-  let inString = false;
-  let stringChar = '';
-
-  for (let i = 0; i < body.length; i++) {
-    const ch = body[i];
-
-    if (inString) {
-      current += ch;
-      if (ch === stringChar) inString = false;
-      continue;
-    }
-
-    if (ch === "'" || ch === '"' || ch === '`') {
-      inString = true;
-      stringChar = ch;
-      current += ch;
-      continue;
-    }
-
-    if (ch === '(') {
-      depth++;
-      current += ch;
-      continue;
-    }
-    if (ch === ')') {
-      depth--;
-      if (depth < 0) break;
-      current += ch;
-      continue;
-    }
-
-    if (ch === ',' && depth === 0) {
-      const trimmed = current.trim();
-      // Extract the first word (column name)
-      const colMatch = trimmed.match(/^(?:"(.*?)"|`(.*?)`|\[(.*?)\]|(\w+))/);
-      if (colMatch) {
-        columns.push(colMatch[1] ?? colMatch[2] ?? colMatch[3] ?? colMatch[4] ?? '');
-      }
-      current = '';
-      continue;
-    }
-
-    current += ch;
-  }
-
-  // Handle the last column
-  const trimmed = current.trim();
-  const colMatch = trimmed.match(/^(?:"(.*?)"|`(.*?)`|\[(.*?)\]|(\w+))/);
-  if (colMatch) {
-    columns.push(colMatch[1] ?? colMatch[2] ?? colMatch[3] ?? colMatch[4] ?? '');
-  }
-
-  return columns;
-}
-
-/**
  * Map ON DELETE / ON UPDATE action string to standard form.
  */
-function normaliseFKAction(action: string): 'cascade' | 'set null' | 'restrict' | 'no action' | undefined {
+function normaliseFKAction(
+  action: string,
+): 'cascade' | 'set null' | 'restrict' | 'no action' | undefined {
   if (!action) return undefined;
   const lower = action.toLowerCase().trim();
   switch (lower) {
-    case 'cascade': return 'cascade';
-    case 'set null': return 'set null';
-    case 'restrict': return 'restrict';
-    case 'no action': return 'no action';
-    default: return undefined;
+    case 'cascade':
+      return 'cascade';
+    case 'set null':
+      return 'set null';
+    case 'restrict':
+      return 'restrict';
+    case 'no action':
+      return 'no action';
+    default:
+      return undefined;
   }
 }
 
@@ -138,7 +72,10 @@ function normaliseFKAction(action: string): 'cascade' | 'set null' | 'restrict' 
  * Parse timing and event from a trigger SQL statement.
  * e.g. "CREATE TRIGGER ... AFTER INSERT ON ..." → { timing: 'after', event: 'insert' }
  */
-function parseTriggerTimingEvent(sql: string): { timing: TriggerDef['timing']; event: TriggerDef['event'] } {
+function parseTriggerTimingEvent(sql: string): {
+  timing: TriggerDef['timing'];
+  event: TriggerDef['event'];
+} {
   const match = sql.match(/(BEFORE|AFTER|INSTEAD\s+OF)\s+(INSERT|UPDATE|DELETE)/i);
   if (match) {
     return {
@@ -211,7 +148,7 @@ export class SqliteAdapter implements DatabaseAdapter {
       this.dsn = dsn;
       this.db = new Database(dsn, { create: createIfNotExists, readwrite: true });
       // Enable foreign key enforcement
-      this.db.exec('PRAGMA foreign_keys = ON');
+      this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON');
     } catch (err) {
       throw new DbsError({
         code: 'CONNECT',
@@ -254,8 +191,8 @@ export class SqliteAdapter implements DatabaseAdapter {
   async getTables(): Promise<string[]> {
     const db = this.ensureDb();
     const rows = db
-      .query<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+      .query<{ name: string }, SQLQueryBindings[]>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
       )
       .all();
     return rows.map((r) => r.name);
@@ -266,21 +203,22 @@ export class SqliteAdapter implements DatabaseAdapter {
 
     // PRAGMA table_info returns: cid, name, type, notnull, dflt_value, pk
     const rows = db
-      .query<{
-        cid: number;
-        name: string;
-        type: string;
-        notnull: number;
-        dflt_value: string | null;
-        pk: number;
-      }>(
-        `PRAGMA table_info('${tableName}')`
-      )
+      .query<
+        {
+          cid: number;
+          name: string;
+          type: string;
+          notnull: number;
+          dflt_value: string | null;
+          pk: number;
+        },
+        SQLQueryBindings[]
+      >(`PRAGMA table_info('${tableName}')`)
       .all();
 
     // Get CREATE TABLE SQL to check for AUTOINCREMENT
     const createSql = db
-      .query<{ sql: string }>(
+      .query<{ sql: string }, SQLQueryBindings[]>(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
       )
       .get(tableName);
@@ -289,7 +227,7 @@ export class SqliteAdapter implements DatabaseAdapter {
     if (createSql?.sql) {
       // Look for AUTOINCREMENT keyword in CREATE TABLE statement
       const autoIncMatch = createSql.sql.match(
-        /(["`\[]?\w+["`\]\]]?)\s+(?:INT|INTEGER)\s+PRIMARY\s+KEY\s+AUTOINCREMENT/gi
+        /(["`\[]?\w+["`\]\]]?)\s+(?:INT|INTEGER)\s+PRIMARY\s+KEY\s+AUTOINCREMENT/gi,
       );
       if (autoIncMatch) {
         for (const m of autoIncMatch) {
@@ -301,6 +239,21 @@ export class SqliteAdapter implements DatabaseAdapter {
       }
     }
 
+    const uniqueColumns = new Set<string>();
+    for (const index of db
+      .query<{ name: string; origin: string }, SQLQueryBindings[]>(
+        `PRAGMA index_list(${this.q(tableName)})`,
+      )
+      .all()) {
+      if (index.origin !== 'u') continue;
+      const info = db
+        .query<{ name: string | null }, SQLQueryBindings[]>(
+          `PRAGMA index_info(${this.q(index.name)})`,
+        )
+        .all();
+      if (info.length === 1 && info[0].name) uniqueColumns.add(info[0].name);
+    }
+
     return rows.map((row) => ({
       name: row.name,
       type: normaliseColumnType(row.type || ''),
@@ -308,7 +261,7 @@ export class SqliteAdapter implements DatabaseAdapter {
       // even when PRAGMA table_info reports notnull=0.
       nullable: row.notnull === 0 && row.pk === 0,
       primaryKey: row.pk > 0,
-      unique: false, // Set later from index info
+      unique: uniqueColumns.has(row.name),
       autoIncrement: autoIncrementColumns.has(row.name),
       defaultValue: row.dflt_value ?? undefined,
     }));
@@ -319,54 +272,64 @@ export class SqliteAdapter implements DatabaseAdapter {
 
     // PRAGMA index_list returns: seq, name, unique, origin, partial
     const indexList = db
-      .query<{
-        seq: number;
-        name: string;
-        unique: number;
-        origin: string;
-        partial: number;
-      }>(
-        `PRAGMA index_list('${tableName}')`
-      )
+      .query<
+        {
+          seq: number;
+          name: string;
+          unique: number;
+          origin: string;
+          partial: number;
+        },
+        SQLQueryBindings[]
+      >(`PRAGMA index_list('${tableName}')`)
       .all();
 
-    // Get column order from CREATE TABLE sql (needed because PRAGMA index_info gives cid)
-    const createSql = db
-      .query<{ sql: string }>(
-        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
-      )
-      .get(tableName);
-
-    const tableColumns = createSql?.sql
-      ? parseCreateTableColumns(createSql.sql)
-      : [];
-
     const indexes: IndexDef[] = [];
-
     for (const idx of indexList) {
-      // PRAGMA index_info returns: seqno, cid, name
       const info = db
-        .query<{ seqno: number; cid: number; name: string }>(
-          `PRAGMA index_info('${idx.name}')`
-        )
-        .all();
-
-      // Resolve column names — prefer the name from index_info, fall back to cid
-      const columns = info.map((col) => {
-        // Col name from PRAGMA index_info is usually the column name
-        return col.name || tableColumns[col.cid] || `column_${col.cid}`;
-      });
-
-      // Skip internal auto-indexes (sqlite_autoindex_*)
-      if (idx.name.startsWith('sqlite_autoindex_')) {
+        .query<
+          {
+            seqno: number;
+            cid: number;
+            name: string | null;
+            desc: number;
+            coll: string;
+            key: number;
+          },
+          SQLQueryBindings[]
+        >(`PRAGMA index_xinfo(${this.q(idx.name)})`)
+        .all()
+        .filter((col) => col.key === 1);
+      const columns = info.map((col) => col.name ?? '<expression>');
+      if (idx.origin === 'pk') {
+        if (columns.length > 1)
+          indexes.push({ name: `pk_${tableName}`, columns, unique: true, primaryKey: true });
         continue;
       }
-
+      if (idx.origin === 'u') {
+        if (columns.length > 1)
+          indexes.push({
+            name: `unique_${tableName}_${columns.join('_')}`,
+            columns,
+            unique: true,
+            constraint: true,
+          });
+        continue;
+      }
+      const sql = db
+        .query<{ sql: string }, SQLQueryBindings[]>(
+          "SELECT sql FROM sqlite_master WHERE type='index' AND name=?",
+        )
+        .get(idx.name)?.sql;
+      const special =
+        idx.partial === 1 ||
+        info.some((col) => col.cid < 0 || col.desc !== 0 || col.coll !== 'BINARY');
       indexes.push({
         name: idx.name,
         columns,
         unique: idx.unique === 1,
-        type: 'btree', // SQLite only supports btree
+        type: 'btree',
+        ...(special && sql ? { sql } : {}),
       });
     }
 
@@ -378,24 +341,31 @@ export class SqliteAdapter implements DatabaseAdapter {
 
     // PRAGMA foreign_key_list returns: id, seq, table, from, to, on_update, on_delete, match
     const rows = db
-      .query<{
-        id: number;
-        seq: number;
-        table: string;
-        from: string;
-        to: string;
-        on_update: string;
-        on_delete: string;
-        match: string;
-      }>(
-        `PRAGMA foreign_key_list('${tableName}')`
-      )
+      .query<
+        {
+          id: number;
+          seq: number;
+          table: string;
+          from: string;
+          to: string;
+          on_update: string;
+          on_delete: string;
+          match: string;
+        },
+        SQLQueryBindings[]
+      >(`PRAGMA foreign_key_list('${tableName}')`)
       .all();
 
     // Group by id (foreign key constraint)
     const grouped = new Map<
       number,
-      { columns: string[]; refColumns: string[]; refTable: string; onUpdate: string; onDelete: string }
+      {
+        columns: string[];
+        refColumns: string[];
+        refTable: string;
+        onUpdate: string;
+        onDelete: string;
+      }
     >();
 
     for (const row of rows) {
@@ -433,7 +403,7 @@ export class SqliteAdapter implements DatabaseAdapter {
     const db = this.ensureDb();
 
     const rows = db
-      .query<{ name: string; sql: string }>(
+      .query<{ name: string; sql: string }, SQLQueryBindings[]>(
         "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name=?",
       )
       .all(tableName);
@@ -453,7 +423,7 @@ export class SqliteAdapter implements DatabaseAdapter {
     const db = this.ensureDb();
 
     const rows = db
-      .query<{ name: string; sql: string }>(
+      .query<{ name: string; sql: string }, SQLQueryBindings[]>(
         "SELECT name, sql FROM sqlite_master WHERE type='view' ORDER BY name",
       )
       .all();
@@ -483,14 +453,12 @@ export class SqliteAdapter implements DatabaseAdapter {
 
     // Get column names from PRAGMA table_info
     const cols = db
-      .query<{ name: string }>(`PRAGMA table_info('${tableName}')`)
+      .query<{ name: string }, SQLQueryBindings[]>(`PRAGMA table_info('${tableName}')`)
       .all();
     const columns = cols.map((c) => c.name);
 
     // Read all rows
-    const rows = db
-      .query(`SELECT * FROM "${tableName}"`)
-      .all() as Record<string, unknown>[];
+    const rows = db.query(`SELECT * FROM "${tableName}"`).all() as Record<string, unknown>[];
 
     const recordRows = rows.map((row) => ({
       values: columns.map((col) => {
@@ -510,71 +478,137 @@ export class SqliteAdapter implements DatabaseAdapter {
   // target SchemaIR, generates SQLite-specific SQL, executes it
   // (unless dryRun), and returns a MigrationPlan.
 
+  async getChecks(tableName: string): Promise<string[]> {
+    const sql = this.ensureDb()
+      .query<{ sql: string }, SQLQueryBindings[]>(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+      )
+      .get(tableName)?.sql;
+    return sql ? readChecks(sql) : [];
+  }
+
   async migrateToSchema(target: SchemaIR, options?: MigrateOptions): Promise<MigrationPlan> {
+    const db = this.ensureDb();
     const dryRun = options?.dryRun ?? false;
     const plan: MigrationPlan = [];
-
-    // 1. Read current schema from the live database
-    const currentTables = await this.readCurrentSchema();
-    const currentTableMap = new Map<string, TableDefinition>();
-    for (const t of currentTables) {
-      currentTableMap.set(t.name.toLowerCase(), t);
-    }
-
-    // 2. Compare and plan operations in correct order.
-    //    For tables with FK changes: table rebuild (SQLite cannot ALTER FK).
-    //    For tables without FK changes: individual ALTER + CREATE/DROP INDEX.
-    //    For new tables: CREATE TABLE with inline FKs + CREATE INDEX.
-
-    for (const targetTable of target.tables) {
-      const currentTable = currentTableMap.get(targetTable.name.toLowerCase());
-
-      if (!currentTable) {
-        // New table — CREATE TABLE with inline FK constraints
-        plan.push(...this.planCreateTable(targetTable));
-        plan.push(...this.planIndexChanges(targetTable.name, [], targetTable.indexes));
-        // FKs are already included inline in CREATE TABLE — skip planFKChanges
-      } else if (this.hasFKChanges(currentTable.foreignKeys, targetTable.foreignKeys)) {
-        // FK changes detected → table rebuild (handles columns + FKs atomically)
-        plan.push(...this.planTableRebuild(targetTable, currentTable));
-        // After rebuild, recreate all indexes from target
-        plan.push(...this.planIndexChanges(targetTable.name, [], targetTable.indexes));
-      } else {
-        // No FK changes — individual column/index operations
-        plan.push(...this.planColumnChanges(targetTable.name, currentTable.columns, targetTable.columns));
-        plan.push(...this.planIndexChanges(targetTable.name, currentTable.indexes, targetTable.indexes));
-        // No FK diff — skip planFKChanges
+    const foreignKeys = db
+      .query<{ foreign_keys: number }, SQLQueryBindings[]>('PRAGMA foreign_keys')
+      .get()!.foreign_keys;
+    const legacyAlter = db
+      .query<{ legacy_alter_table: number }, SQLQueryBindings[]>('PRAGMA legacy_alter_table')
+      .get()!.legacy_alter_table;
+    try {
+      // Obtain the write lock BEFORE introspection; never execute a stale plan.
+      if (!dryRun)
+        db.exec('PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON; BEGIN IMMEDIATE');
+      const normalized = await this.normalizeTarget(target);
+      const current = new Map(
+        (await this.readCurrentSchema()).map((t) => [t.name.toLowerCase(), t]),
+      );
+      for (const table of normalized) {
+        const old = current.get(table.name.toLowerCase());
+        if (!old) {
+          plan.push(...this.planCreateTable(table));
+          plan.push(...this.planIndexChanges(table.name, [], table.indexes));
+        } else {
+          const oldCols = this.colMap(old.columns),
+            newCols = this.colMap(table.columns);
+          const removed = old.columns.filter((c) => !newCols.has(c.name.toLowerCase()));
+          if (removed.length && options?.allowDestructive === false)
+            throw new Error(
+              `Refusing to remove columns from "${table.name}": ${removed.map((c) => c.name).join(', ')}`,
+            );
+          const modified = table.columns.filter(
+            (c) =>
+              oldCols.has(c.name.toLowerCase()) &&
+              !this.colEq(oldCols.get(c.name.toLowerCase())!, c),
+          );
+          const added = table.columns.filter((c) => !oldCols.has(c.name.toLowerCase()));
+          const keyChanged =
+            this.pkKey(old) !== this.pkKey(table) ||
+            old.indexes.some(
+              (i) =>
+                i.constraint &&
+                !table.indexes.some((t) => t.unique && i.columns.join() === t.columns.join()),
+            );
+          const checksChanged =
+            JSON.stringify((old.checks ?? []).map(canonicalSql).sort()) !==
+            JSON.stringify((table.checks ?? []).map(canonicalSql).sort());
+          const needsRebuild =
+            removed.length > 0 ||
+            modified.length > 0 ||
+            keyChanged ||
+            checksChanged ||
+            this.hasFKChanges(old.foreignKeys, table.foreignKeys) ||
+            added.some(
+              (c) =>
+                c.primaryKey ||
+                c.unique ||
+                (c.defaultValue !== undefined &&
+                  !/^('(?:[^']|'')*'|-?[0-9.]+|null|true|false)$/i.test(sqlDefault(c)!)),
+            );
+          if (needsRebuild) {
+            plan.push(...this.planTableRebuild(table, old));
+            plan.push(...this.planIndexChanges(table.name, [], table.indexes));
+          } else {
+            for (const col of added)
+              plan.push({
+                type: 'add_column',
+                table: table.name,
+                column: col.name,
+                sql: this.sqlAddColumn(table.name, col),
+              });
+            plan.push(...this.planIndexChanges(table.name, old.indexes, table.indexes));
+          }
+        }
       }
-    }
-
-    // Tables in current but NOT in target → intentionally skipped (SPEC §6.3)
-
-    // 2.5. Insert Records if recordsFilter is set
-    const filter = options?.recordsFilter;
-    if (filter && target.records && target.records.length > 0) {
-      const filtered = filter.includes('*')
-        ? target.records
-        : target.records.filter((r) => filter.includes(r.tableName));
-      if (filtered.length > 0) {
-        plan.push(...this.planInsertRecords(filtered));
+      for (const table of normalized) {
+        const old = current.get(table.name.toLowerCase());
+        const rebuilt = plan.some((op) => op.table === table.name && op.type === 'rebuild');
+        for (const trigger of old?.triggers ?? []) {
+          const desired = table.triggers.find((t) => t.name === trigger.name);
+          if (!rebuilt && (!desired || canonicalSql(trigger.body) !== canonicalSql(desired.body)))
+            plan.push({
+              type: 'drop_trigger',
+              table: table.name,
+              sql: `DROP TRIGGER ${this.q(trigger.name)}`,
+            });
+        }
+        for (const trigger of table.triggers) {
+          const existing = old?.triggers.find((t) => t.name === trigger.name);
+          if (rebuilt || !existing || canonicalSql(existing.body) !== canonicalSql(trigger.body))
+            plan.push({ type: 'create_trigger', table: table.name, sql: trigger.body });
+        }
       }
-    }
-
-    // 3. Execute SQL (unless dry-run)
-    if (!dryRun) {
-      const db = this.ensureDb();
-      db.exec('PRAGMA foreign_keys = OFF');
-      try {
+      const views = await this.getViews();
+      for (const view of target.views) {
+        const existing = views.find((v) => v.name === view.name);
+        if (!existing || canonicalSql(existing.definition) !== canonicalSql(view.definition)) {
+          if (existing)
+            plan.push({
+              type: 'drop_view',
+              table: view.name,
+              sql: `DROP VIEW ${this.q(view.name)}`,
+            });
+          plan.push({ type: 'create_view', table: view.name, sql: view.definition });
+        }
+      }
+      const filter = options?.recordsFilter;
+      if (filter)
+        plan.push(
+          ...this.planInsertRecords(
+            target.records.filter((r) => filter.includes('*') || filter.includes(r.tableName)),
+          ),
+        );
+      if (!dryRun) {
         for (const op of plan) {
-          // Skip comment-only operations (FK changes on SQLite — not supported via ALTER)
-          if (!op.sql.trim() || op.sql.trimStart().startsWith('--')) continue;
           try {
             db.run(op.sql);
-          } catch (err) {
+          } catch (error) {
             throw new DbsError({
               code: 'MIGRATE',
               message: `Migration operation failed on table "${op.table}"`,
-              cause: err instanceof Error ? err.message : String(err),
+              cause: error instanceof Error ? error.message : String(error),
               engine: 'sqlite',
               operation: op.type,
               table: op.table,
@@ -582,12 +616,80 @@ export class SqliteAdapter implements DatabaseAdapter {
             });
           }
         }
-      } finally {
-        db.exec('PRAGMA foreign_keys = ON');
+        if (db.query('PRAGMA foreign_key_check').all().length)
+          throw new Error('Migration would violate foreign keys');
+        db.exec('COMMIT');
       }
+      return plan;
+    } catch (error) {
+      if (!dryRun && db.inTransaction) db.exec('ROLLBACK');
+      throw error;
+    } finally {
+      if (!dryRun)
+        db.exec(`PRAGMA legacy_alter_table = ${legacyAlter}; PRAGMA foreign_keys = ${foreignKeys}`);
     }
+  }
 
-    return plan;
+  /** Validate and canonicalize the target using SQLite's own DDL parser. */
+  private async normalizeTarget(target: SchemaIR): Promise<TableDefinition[]> {
+    const adapter = new SqliteAdapter();
+    await adapter.connect(':memory:');
+    const db = adapter.ensureDb();
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      for (const table of target.tables) {
+        const checks = [
+          ...(table.checks ?? []),
+          ...table.columns.flatMap((c) => c.checks ?? []),
+          ...target.extensions
+            .filter((e) => e.type === 'check' && e.tableName === table.name)
+            .map((e) => (e as { condition: string }).condition),
+        ];
+        for (const op of this.planCreateTable({ ...table, checks })) db.run(op.sql);
+        for (const op of this.planIndexChanges(table.name, [], table.indexes)) db.run(op.sql);
+      }
+      for (const ext of target.extensions) {
+        if (ext.type === 'check') continue;
+        if (
+          ext.type !== 'raw' ||
+          !/^CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(ext.sql.trim()) ||
+          splitSqlStatements(ext.sql).length !== 1
+        )
+          throw new Error(
+            'Unsupported SQLite extension: only CHECK and raw CREATE INDEX are supported',
+          );
+        const before = db
+          .query<{ name: string }, SQLQueryBindings[]>(
+            "SELECT name FROM sqlite_master WHERE type='index'",
+          )
+          .all()
+          .map((i) => i.name);
+        db.run(ext.sql);
+        const created = db
+          .query<{ name: string; tbl_name: string }, SQLQueryBindings[]>(
+            "SELECT name, tbl_name FROM sqlite_master WHERE type='index'",
+          )
+          .all()
+          .filter((i) => !before.includes(i.name));
+        if (created.length !== 1 || !target.tables.some((t) => t.name === created[0].tbl_name))
+          throw new Error('Raw index must belong to a managed table');
+      }
+      const tables = await adapter.readCurrentSchema();
+      for (const table of tables)
+        table.triggers = target.tables.find((t) => t.name === table.name)?.triggers ?? [];
+      return tables;
+    } finally {
+      await adapter.disconnect();
+    }
+  }
+
+  private pkKey(table: TableDefinition): string {
+    return (
+      table.indexes.find((i) => i.primaryKey)?.columns ??
+      table.columns.filter((c) => c.primaryKey).map((c) => c.name)
+    )
+      .map((c) => c.toLowerCase())
+      .join(',');
   }
 
   // ---- Internal: read the current schema from DB ----
@@ -603,7 +705,14 @@ export class SqliteAdapter implements DatabaseAdapter {
         this.getForeignKeys(name),
       ]);
 
-      tables.push({ name, columns, indexes, foreignKeys, triggers: [] });
+      tables.push({
+        name,
+        columns,
+        indexes,
+        foreignKeys,
+        triggers: await this.getTriggers(name),
+        checks: await this.getChecks(name),
+      });
     }
 
     return tables;
@@ -612,102 +721,38 @@ export class SqliteAdapter implements DatabaseAdapter {
   // ---- Internal: plan CREATE TABLE operation ----
 
   private planCreateTable(table: TableDefinition): MigrationOp[] {
-    const lines: string[] = [];
-    lines.push(`CREATE TABLE ${this.q(table.name)} (`);
-
-    const colDefs: string[] = [];
-    for (const col of table.columns) {
-      const parts: string[] = [];
-      parts.push(this.q(col.name));
-      parts.push(col.type.toUpperCase());
-
-      if (col.primaryKey) {
+    const pk =
+      table.indexes.find((i) => i.primaryKey)?.columns ??
+      table.columns.filter((c) => c.primaryKey).map((c) => c.name);
+    const defs = table.columns.map((col) => {
+      const parts = [this.q(col.name), col.type.toUpperCase()];
+      if (pk.length === 1 && pk[0] === col.name) {
         parts.push('PRIMARY KEY');
         if (col.autoIncrement) parts.push('AUTOINCREMENT');
       }
-      if (!col.nullable && !col.primaryKey) parts.push('NOT NULL');
+      if (!col.nullable && (pk.length !== 1 || pk[0] !== col.name)) parts.push('NOT NULL');
       if (col.unique && !col.primaryKey) parts.push('UNIQUE');
-      if (col.defaultValue !== undefined) parts.push(`DEFAULT ${col.defaultValue}`);
-
-      colDefs.push('  ' + parts.join(' '));
-    }
-
-    // FK constraints inline (SQLite requires them in CREATE TABLE)
+      if (col.defaultValue !== undefined) parts.push(`DEFAULT ${sqlDefault(col)}`);
+      return '  ' + parts.join(' ');
+    });
+    if (pk.length > 1) defs.push(`  PRIMARY KEY (${pk.map((c) => this.q(c)).join(', ')})`);
     for (const fk of table.foreignKeys) {
-      const srcCols = fk.columns.map((c) => this.q(c)).join(', ');
-      const refCols = fk.refColumns.map((c) => this.q(c)).join(', ');
-      let fkDef = `  FOREIGN KEY (${srcCols}) REFERENCES ${this.q(fk.refTable)} (${refCols})`;
-      if (fk.onDelete && fk.onDelete !== 'no action') {
-        fkDef += ` ON DELETE ${fk.onDelete.toUpperCase()}`;
-      }
-      if (fk.onUpdate && fk.onUpdate !== 'no action') {
-        fkDef += ` ON UPDATE ${fk.onUpdate.toUpperCase()}`;
-      }
-      colDefs.push(fkDef);
+      let sql = `  FOREIGN KEY (${fk.columns.map((c) => this.q(c)).join(', ')}) REFERENCES ${this.q(fk.refTable)} (${fk.refColumns.map((c) => this.q(c)).join(', ')})`;
+      if (fk.onDelete) sql += ` ON DELETE ${fk.onDelete.toUpperCase()}`;
+      if (fk.onUpdate) sql += ` ON UPDATE ${fk.onUpdate.toUpperCase()}`;
+      defs.push(sql);
     }
-
-    lines.push(colDefs.join(',\n'));
-    lines.push(')');
-
-    return [{
-      type: 'create_table',
-      table: table.name,
-      sql: lines.join('\n'),
-    }];
+    for (const check of table.checks ?? []) defs.push(`  CHECK (${check})`);
+    return [
+      {
+        type: 'create_table',
+        table: table.name,
+        sql: `CREATE TABLE ${this.q(table.name)} (\n${defs.join(',\n')}\n)`,
+      },
+    ];
   }
 
   // ---- Internal: diff columns between current and target ----
-
-  private planColumnChanges(
-    tableName: string,
-    current: ColumnDef[],
-    target: ColumnDef[],
-  ): MigrationOp[] {
-    const ops: MigrationOp[] = [];
-    const curMap = this.colMap(current);
-    const tgtMap = this.colMap(target);
-
-    // DROP: columns in current but not in target
-    for (const [name, col] of curMap) {
-      if (!tgtMap.has(name)) {
-        ops.push({
-          type: 'drop_column',
-          table: tableName,
-          column: col.name,
-          sql: `ALTER TABLE ${this.q(tableName)} DROP COLUMN ${this.q(col.name)}`,
-        });
-      }
-    }
-
-    // ADD: columns in target but not in current
-    for (const [name, col] of tgtMap) {
-      if (!curMap.has(name)) {
-        ops.push({
-          type: 'add_column',
-          table: tableName,
-          column: col.name,
-          sql: this.sqlAddColumn(tableName, col),
-        });
-      }
-    }
-
-    // MODIFY: columns in both but definition changed
-    for (const [name, tgtCol] of tgtMap) {
-      const curCol = curMap.get(name);
-      if (curCol && !this.colEq(curCol, tgtCol)) {
-        ops.push({
-          type: 'modify_column',
-          table: tableName,
-          column: tgtCol.name,
-          sql: this.sqlModifyColumn(tableName, tgtCol),
-        });
-      }
-    }
-
-    return ops;
-  }
-
-  // ---- Internal: diff indexes ----
 
   private planIndexChanges(
     tableName: string,
@@ -716,9 +761,17 @@ export class SqliteAdapter implements DatabaseAdapter {
   ): MigrationOp[] {
     const ops: MigrationOp[] = [];
     const curMap = new Map<string, IndexDef>();
-    for (const idx of current) curMap.set(idx.name.toLowerCase(), idx);
+    for (const idx of current.filter((i) => !i.primaryKey && !i.constraint))
+      curMap.set(idx.name.toLowerCase(), idx);
     const tgtMap = new Map<string, IndexDef>();
-    for (const idx of target) tgtMap.set(idx.name.toLowerCase(), idx);
+    for (const idx of target.filter(
+      (i) =>
+        !i.primaryKey &&
+        !current.some(
+          (c) => c.constraint && c.unique === i.unique && c.columns.join() === i.columns.join(),
+        ),
+    ))
+      tgtMap.set(idx.name.toLowerCase(), idx);
 
     // DROP: indexes in current but not in target
     for (const [name, idx] of curMap) {
@@ -763,42 +816,6 @@ export class SqliteAdapter implements DatabaseAdapter {
     return `${cols}|${fk.refTable.toLowerCase()}|${refCols}|${onDel}|${onUpd}`;
   }
 
-  private planFKChanges(
-    tableName: string,
-    current: FKDef[],
-    target: FKDef[],
-  ): MigrationOp[] {
-    const ops: MigrationOp[] = [];
-
-    // Match by structural key (columns + refTable + refColumns + onDelete + onUpdate),
-    // NOT by name. SQLite auto-generates FK names that differ from DBML-parsed names.
-    const curByKey = new Map<string, FKDef>();
-    for (const fk of current) {
-      curByKey.set(this.fkKey(fk), fk);
-    }
-    const tgtByKey = new Map<string, FKDef>();
-    for (const fk of target) {
-      tgtByKey.set(this.fkKey(fk), fk);
-    }
-
-    // DROP: FKs in current but not in target (structurally)
-    for (const [key, fk] of curByKey) {
-      if (!tgtByKey.has(key)) {
-        ops.push(this.opDropFK(tableName, fk));
-      }
-    }
-
-    // ADD: FKs in target but not in current (structurally)
-    for (const [key, fk] of tgtByKey) {
-      if (!curByKey.has(key)) {
-        ops.push(this.opAddFK(tableName, fk));
-      }
-    }
-
-    return ops;
-  }
-
-  /** Check if any FK changed structurally between current and target. */
   private hasFKChanges(current: FKDef[], target: FKDef[]): boolean {
     const curKeys = new Set(current.map((fk) => this.fkKey(fk)));
     const tgtKeys = new Set(target.map((fk) => this.fkKey(fk)));
@@ -821,85 +838,57 @@ export class SqliteAdapter implements DatabaseAdapter {
    *
    * Returns multiple MigrationOps (one per SQL statement).
    */
-  private planTableRebuild(
-    target: TableDefinition,
-    current: TableDefinition,
-  ): MigrationOp[] {
+  private planTableRebuild(target: TableDefinition, current: TableDefinition): MigrationOp[] {
     const tableName = target.name;
     const tempName = `_dbs_rebuild_${tableName}`;
     const ops: MigrationOp[] = [];
-
-    // ---- 1. CREATE TABLE _new with target columns + FKs ----
-    const createLines: string[] = [];
-    createLines.push(`CREATE TABLE ${this.q(tempName)} (`);
-
-    const colDefs: string[] = [];
-    for (const col of target.columns) {
-      const parts: string[] = [];
-      parts.push(this.q(col.name));
-      parts.push(col.type.toUpperCase());
-
-      if (col.primaryKey) {
-        parts.push('PRIMARY KEY');
-        if (col.autoIncrement) parts.push('AUTOINCREMENT');
-      }
-      if (!col.nullable && !col.primaryKey) parts.push('NOT NULL');
-      if (col.unique && !col.primaryKey) parts.push('UNIQUE');
-      if (col.defaultValue !== undefined) parts.push(`DEFAULT ${col.defaultValue}`);
-
-      colDefs.push('  ' + parts.join(' '));
-    }
-
-    // FK constraints inline
-    for (const fk of target.foreignKeys) {
-      const srcCols = fk.columns.map((c) => this.q(c)).join(', ');
-      const refCols = fk.refColumns.map((c) => this.q(c)).join(', ');
-      let fkDef = `  FOREIGN KEY (${srcCols}) REFERENCES ${this.q(fk.refTable)} (${refCols})`;
-      if (fk.onDelete && fk.onDelete !== 'no action') {
-        fkDef += ` ON DELETE ${fk.onDelete.toUpperCase()}`;
-      }
-      if (fk.onUpdate && fk.onUpdate !== 'no action') {
-        fkDef += ` ON UPDATE ${fk.onUpdate.toUpperCase()}`;
-      }
-      colDefs.push(fkDef);
-    }
-
-    createLines.push(colDefs.join(',\n'));
-    createLines.push(')');
-
-    ops.push({
-      type: 'rebuild' as const,
-      table: tableName,
-      sql: `/* Rebuilding "${tableName}" for FK changes */\n${createLines.join('\n')}`,
-    });
-
-    // ---- 2. Copy data (matching columns by name) ----
-    const targetCols = target.columns;
-    const commonCols = current.columns.filter((c) =>
-      targetCols.some((tc) => tc.name.toLowerCase() === c.name.toLowerCase())
+    const create = this.planCreateTable({ ...target, name: tempName })[0];
+    ops.push({ type: 'rebuild', table: tableName, sql: create.sql });
+    const common = current.columns.filter((c) =>
+      target.columns.some((t) => t.name.toLowerCase() === c.name.toLowerCase()),
     );
-    const colNames = commonCols.map((c) => this.q(c.name)).join(', ');
-
+    if (!common.length) {
+      const row = this.ensureDb()
+        .query<{ n: number }, SQLQueryBindings[]>(`SELECT count(*) AS n FROM ${this.q(tableName)}`)
+        .get();
+      if (row?.n)
+        throw new Error(`Cannot rebuild populated table "${tableName}" without shared columns`);
+    } else {
+      const cols = common.map((c) => this.q(c.name)).join(', ');
+      ops.push({
+        type: 'rebuild',
+        table: tableName,
+        sql: `INSERT INTO ${this.q(tempName)} (${cols}) SELECT ${cols} FROM ${this.q(tableName)}`,
+      });
+    }
+    // Preserve high-water marks even if the largest row IDs were deleted.
+    const sequence =
+      current.columns.some((c) => c.autoIncrement) && target.columns.some((c) => c.autoIncrement)
+        ? this.ensureDb()
+            .query<{ seq: number }, SQLQueryBindings[]>(
+              'SELECT seq FROM sqlite_sequence WHERE name=?',
+            )
+            .get(tableName)?.seq
+        : undefined;
+    ops.push({ type: 'rebuild', table: tableName, sql: `DROP TABLE ${this.q(tableName)}` });
     ops.push({
-      type: 'rebuild' as const,
-      table: tableName,
-      sql: `INSERT INTO ${this.q(tempName)} (${colNames})\nSELECT ${colNames}\nFROM ${this.q(tableName)}`,
-    });
-
-    // ---- 3. Drop original ----
-    ops.push({
-      type: 'rebuild' as const,
-      table: tableName,
-      sql: `DROP TABLE ${this.q(tableName)}`,
-    });
-
-    // ---- 4. Rename temp to original ----
-    ops.push({
-      type: 'rebuild' as const,
+      type: 'rebuild',
       table: tableName,
       sql: `ALTER TABLE ${this.q(tempName)} RENAME TO ${this.q(tableName)}`,
     });
-
+    if (sequence !== undefined) {
+      const literal = `'${tableName.replace(/'/g, "''")}'`;
+      ops.push({
+        type: 'rebuild',
+        table: tableName,
+        sql: `UPDATE sqlite_sequence SET seq = MAX(seq, ${sequence}) WHERE name = ${literal}`,
+      });
+      ops.push({
+        type: 'rebuild',
+        table: tableName,
+        sql: `INSERT INTO sqlite_sequence (name, seq) SELECT ${literal}, ${sequence} WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = ${literal})`,
+      });
+    }
     return ops;
   }
 
@@ -919,7 +908,6 @@ export class SqliteAdapter implements DatabaseAdapter {
 
       const tableName = rec.tableName;
       const colNames = rec.columns.map((c) => this.q(c)).join(', ');
-      const placeholders = rec.columns.map(() => '?').join(', ');
 
       for (const row of rec.rows) {
         // Build SQL with inline values for display and execution
@@ -952,73 +940,29 @@ export class SqliteAdapter implements DatabaseAdapter {
     parts.push(`ADD COLUMN ${this.q(col.name)} ${col.type.toUpperCase()}`);
     if (!col.nullable) parts.push('NOT NULL');
     if (col.unique) parts.push('UNIQUE');
-    if (col.defaultValue !== undefined) parts.push(`DEFAULT ${col.defaultValue}`);
+    if (col.defaultValue !== undefined) parts.push(`DEFAULT ${sqlDefault(col)}`);
     return parts.join(' ');
   }
 
-  private sqlModifyColumn(tableName: string, col: ColumnDef): string {
-    // SQLite doesn't support ALTER TABLE MODIFY COLUMN.
-    // We emit a comment and a representative SQL; the caller must
-    // handle the table-rebuild workaround (future phase).
-    const parts: string[] = [];
-    parts.push(`ALTER TABLE ${this.q(tableName)}`);
-    parts.push(`MODIFY COLUMN ${this.q(col.name)} ${col.type.toUpperCase()}`);
-    if (!col.nullable) parts.push('NOT NULL');
-    if (col.unique) parts.push('UNIQUE');
-    if (col.defaultValue !== undefined) parts.push(`DEFAULT ${col.defaultValue}`);
-    return `-- Note: SQLite requires table rebuild for MODIFY COLUMN\n${parts.join(' ')}`;
-  }
-
   private opCreateIndex(tableName: string, idx: IndexDef): MigrationOp {
+    if (
+      idx.sql &&
+      (!/^CREATE\s+(?:UNIQUE\s+)?INDEX\b/i.test(idx.sql.trim()) ||
+        splitSqlStatements(idx.sql).length !== 1)
+    )
+      throw new Error('An index must contain exactly one CREATE INDEX statement');
     const unique = idx.unique ? 'UNIQUE ' : '';
     const cols = idx.columns.map((c) => this.q(c)).join(', ');
     return {
       type: 'create_index',
       table: tableName,
       index: idx.name,
-      sql: `CREATE ${unique}INDEX ${this.q(idx.name)} ON ${this.q(tableName)} (${cols})`,
+      sql: idx.sql ?? `CREATE ${unique}INDEX ${this.q(idx.name)} ON ${this.q(tableName)} (${cols})`,
     };
   }
-
-  private opAddFK(tableName: string, fk: FKDef): MigrationOp {
-    const srcCols = fk.columns.map((c) => this.q(c)).join(', ');
-    const refCols = fk.refColumns.map((c) => this.q(c)).join(', ');
-    const cName = fk.name ? `CONSTRAINT ${this.q(fk.name)} ` : '';
-    let sql = `ALTER TABLE ${this.q(tableName)} ADD ${cName}FOREIGN KEY (${srcCols}) REFERENCES ${this.q(fk.refTable)} (${refCols})`;
-    if (fk.onDelete && fk.onDelete !== 'no action') {
-      sql += ` ON DELETE ${fk.onDelete.toUpperCase()}`;
-    }
-    if (fk.onUpdate && fk.onUpdate !== 'no action') {
-      sql += ` ON UPDATE ${fk.onUpdate.toUpperCase()}`;
-    }
-    return {
-      type: 'add_fk',
-      table: tableName,
-      fk: fk.name,
-      sql: `-- Note: SQLite requires table rebuild for FK changes\n${sql}`,
-    };
-  }
-
-  private opDropFK(tableName: string, fk: FKDef): MigrationOp {
-    return {
-      type: 'drop_fk',
-      table: tableName,
-      fk: fk.name,
-      sql: `-- Note: SQLite requires table rebuild for FK changes\nALTER TABLE ${this.q(tableName)} DROP FOREIGN KEY ${this.q(fk.name)}`,
-    };
-  }
-
-  // ==========================================================
-  // Comparison helpers
-  // ==========================================================
 
   private q(name: string): string {
-    if ((name.startsWith('"') && name.endsWith('"')) ||
-        (name.startsWith('`') && name.endsWith('`')) ||
-        (name.startsWith('[') && name.endsWith(']'))) {
-      return name;
-    }
-    return `"${name}"`;
+    return quoteId(name);
   }
 
   private colMap(cols: ColumnDef[]): Map<string, ColumnDef> {
@@ -1035,11 +979,12 @@ export class SqliteAdapter implements DatabaseAdapter {
       a.primaryKey === b.primaryKey &&
       a.unique === b.unique &&
       a.autoIncrement === b.autoIncrement &&
-      a.defaultValue === b.defaultValue
+      canonicalSql(sqlDefault(a) ?? 'NULL') === canonicalSql(sqlDefault(b) ?? 'NULL')
     );
   }
 
   private idxEq(a: IndexDef, b: IndexDef): boolean {
+    if (a.sql || b.sql) return !!a.sql && !!b.sql && canonicalSql(a.sql) === canonicalSql(b.sql);
     if (a.unique !== b.unique) return false;
     if (a.columns.length !== b.columns.length) return false;
     for (let i = 0; i < a.columns.length; i++) {

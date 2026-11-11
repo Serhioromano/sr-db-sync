@@ -1,6 +1,6 @@
 {
   "name": "sr-db-sync",
-  "version": "1.0.23",
+  "version": "1.0.24-online-class.1",
   "description": "CLI utility for bidirectional conversion between database and DBML (Database Markup Language)",
   "type": "module",
   "main": "./dist/index.js",
@@ -9,6 +9,10 @@
     ".": {
       "import": "./dist/index.js",
       "types": "./dist/index.d.ts"
+    },
+    "./api": {
+      "import": "./dist/api.js",
+      "types": "./dist/api.d.ts"
     }
   },
   "bin": {
@@ -18,13 +22,14 @@
     "dist"
   ],
   "scripts": {
-    "build": "bun build ./src/index.ts --outdir ./dist --target bun && bun run build:types",
+    "build": "bun build ./src/index.ts ./src/api.ts --outdir ./dist --target bun && bun run build:types",
     "prepublishOnly": "bun run build",
     "start": "bun run src/index.ts",
     "dev": "bun run --watch src/index.ts",
     "typecheck": "bun run build --noEmit",
     "snash": "bun ./src/index.ts  snash --dsn migration/test.db --engine sqlite --file migration/test.dbml",
-    "build:types": "tsc -p tsconfig.build.json"
+    "build:types": "tsc -p tsconfig.build.json",
+    "test": "bun test"
   },
   "repository": {
     "type": "git",

@@ -136,8 +136,8 @@ describe('DbmlLexer', () => {
       expect(strTokens[0]!.value).toBe('hello world');
     });
 
-    it('tokenises double-quoted strings', () => {
-      const strTokens = tokensOf('"hello world"', TokenType.STRING);
+    it('tokenises double-quoted identifiers', () => {
+      const strTokens = tokensOf('"hello world"', TokenType.IDENTIFIER);
       expect(strTokens.length).toBe(1);
       expect(strTokens[0]!.value).toBe('hello world');
     });

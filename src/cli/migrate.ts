@@ -483,7 +483,7 @@ async function interactiveMigrate(
         }
         if (records === undefined) {
           // Parse DBML to find Records tables
-          const recChoice = await askRecordsSelection(prompts, 'migrate', file, undefined);
+          const recChoice = await askRecordsSelection(prompts, 'migrate', file);
           if (recChoice === undefined) { console.log('Cancelled.'); process.exit(0); }
           records = recChoice || undefined;
         }
@@ -544,12 +544,13 @@ async function interactiveMigrate(
       placeholder: field.placeholder,
       defaultValue: field.default ?? '',
       validate: field.validate
-        ? (v: string) => {
+        ? (input: string | undefined) => {
+            const v = input ?? "";
             if (field.required && !v.trim()) return `${field.label} is required`;
             return field.validate!(v);
           }
         : field.required
-          ? (v: string) => (!v.trim() ? `${field.label} is required` : undefined)
+          ? (v: string | undefined) => (!v?.trim() ? `${field.label} is required` : undefined)
           : undefined,
     });
 
@@ -612,7 +613,7 @@ async function interactiveMigrate(
 
   // Step 6: Records?
   if (records === undefined) {
-    const recChoice = await askRecordsSelection(prompts, 'migrate', file, undefined);
+    const recChoice = await askRecordsSelection(prompts, 'migrate', file);
     if (recChoice === undefined) { console.log('Cancelled.'); process.exit(0); }
     records = recChoice;
   }
@@ -661,7 +662,8 @@ async function confirmAndRunMigrate(
       const profileName = await prompts.text({
         message: 'Profile name:',
         placeholder: 'prod',
-        validate: (v: string) => {
+        validate: (input: string | undefined) => {
+            const v = input ?? "";
           if (!v.trim()) return 'Profile name is required';
           if (!/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(v))
             return 'Only letters, digits, hyphens, and underscores';

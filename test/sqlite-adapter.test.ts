@@ -686,12 +686,11 @@ describe('SqliteAdapter — migrateToSchema', () => {
     const adapter = new SqliteAdapter();
     await adapter.connect(MIG_TMP_DB);
 
-    // Note: SQLite cannot detect column-level UNIQUE (it creates sqlite_autoindex_*),
-    // so the target must not set unique=true on email to match what getColumns() returns.
+    // Column-level UNIQUE constraints are part of the schema snapshot.
     const target = schema([
       table('users', [
         col('id', 'INTEGER', { primaryKey: true, autoIncrement: true, nullable: false }),
-        col('email', 'VARCHAR(255)', { nullable: false }),
+        col('email', 'VARCHAR(255)', { nullable: false, unique: true }),
         col('name', 'VARCHAR(100)', { nullable: false }),
       ]),
       table('posts', [
@@ -749,7 +748,7 @@ describe('SqliteAdapter — migrateToSchema', () => {
     await adapter.disconnect();
     unlinkSync(MIG_TMP_DB);
 
-    const drops = plan.filter((op) => op.sql?.toLowerCase().includes('drop table'));
+    const drops = plan.filter((op) => op.table === 'posts');
     expect(drops).toEqual([]);
   });
 
@@ -777,7 +776,7 @@ describe('SqliteAdapter — migrateToSchema', () => {
     expect(adds[0].sql).toContain('ADD COLUMN "bio" TEXT');
   });
 
-  it('generates DROP COLUMN for removed columns', async () => {
+  it('rebuilds tables for removed columns', async () => {
     createMigDb(MIG_TMP_DB);
     const adapter = new SqliteAdapter();
     await adapter.connect(MIG_TMP_DB);
@@ -794,13 +793,13 @@ describe('SqliteAdapter — migrateToSchema', () => {
     await adapter.disconnect();
     unlinkSync(MIG_TMP_DB);
 
-    const drops = plan.filter((op) => op.type === 'drop_column');
-    expect(drops.length).toBe(1);
-    expect(drops[0].column).toBe('name');
-    expect(drops[0].sql).toContain('DROP COLUMN "name"');
+    const rebuild = plan.filter((op) => op.type === 'rebuild');
+    expect(rebuild.length).toBe(4);
+    expect(rebuild[0].sql).not.toContain('"name"');
+    expect(rebuild[1].sql).not.toContain('"name"');
   });
 
-  it('generates MODIFY COLUMN for changed column types', async () => {
+  it('rebuilds tables for changed column types', async () => {
     createMigDb(MIG_TMP_DB);
     const adapter = new SqliteAdapter();
     await adapter.connect(MIG_TMP_DB);
@@ -818,11 +817,9 @@ describe('SqliteAdapter — migrateToSchema', () => {
     await adapter.disconnect();
     unlinkSync(MIG_TMP_DB);
 
-    const mods = plan.filter((op) => op.type === 'modify_column');
-    expect(mods.length).toBe(1);
-    expect(mods[0].column).toBe('name');
-    expect(mods[0].sql).toContain('MODIFY');
-    expect(mods[0].sql).toContain('VARCHAR(255)');
+    const rebuild = plan.filter((op) => op.type === 'rebuild');
+    expect(rebuild.length).toBe(4);
+    expect(rebuild[0].sql).toContain('"name" VARCHAR(255)');
   });
 
   it('generates CREATE INDEX for new indexes', async () => {
@@ -981,7 +978,7 @@ describe('SqliteAdapter — migrateToSchema', () => {
 
     // Verify the table was created
     const db = new Database(MIG_TMP_DB, { readwrite: true });
-    const tables = db.query<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
+    const tables = db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
     db.close();
     unlinkSync(MIG_TMP_DB);
 

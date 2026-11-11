@@ -111,8 +111,8 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
   function createMockedAdapter(poolOverride?: Record<string, unknown>): MysqlAdapter {
     const adapter = new MysqlAdapter();
     // Use reflection to inject a mock pool
-    (adapter as Record<string, unknown>).pool = poolOverride ?? mockEmptyPool();
-    (adapter as Record<string, unknown>).database = 'testdb';
+    (adapter as unknown as Record<string, unknown>).pool = poolOverride ?? mockEmptyPool();
+    (adapter as unknown as Record<string, unknown>).database = 'testdb';
     return adapter;
   }
 
@@ -257,7 +257,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
     // Since the pool is mocked, it returns empty arrays → empty current schema.
     // To test column adds/drops/modifies, we need the current schema to have data.
     // Override readCurrentSchema directly.
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
 
     const target = makeSchemaIR([
       {
@@ -298,7 +298,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
       triggers: [],
     };
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
 
     const target = makeSchemaIR([
       {
@@ -335,7 +335,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
       triggers: [],
     };
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
 
     const target = makeSchemaIR([
       {
@@ -372,7 +372,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
       triggers: [],
     };
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [users]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [users]);
 
     const target = makeSchemaIR([users]);
 
@@ -407,7 +407,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
       triggers: [],
     };
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
 
     const target = makeSchemaIR([targetUsers]);
 
@@ -452,7 +452,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
       triggers: [],
     };
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
 
     const target = makeSchemaIR([targetUsers]);
 
@@ -474,7 +474,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
   it('generates INSERT IGNORE for records with recordsFilter', async () => {
     const adapter = createMockedAdapter();
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => []);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => []);
 
     const target: SchemaIR = {
       tables: [],
@@ -509,7 +509,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
   it('generates INSERT IGNORE for records filtered by table name', async () => {
     const adapter = createMockedAdapter();
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => []);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => []);
 
     const target: SchemaIR = {
       tables: [],
@@ -544,7 +544,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
   it('handles NULL values in record rows', async () => {
     const adapter = createMockedAdapter();
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => []);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => []);
 
     const target: SchemaIR = {
       tables: [],
@@ -583,7 +583,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
       },
     ];
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => currentTables);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => currentTables);
 
     const target = makeSchemaIR([]);
 
@@ -599,7 +599,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
   it('includes default values in CREATE TABLE', async () => {
     const adapter = createMockedAdapter();
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => []);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => []);
 
     const target = makeSchemaIR([
       {
@@ -625,7 +625,7 @@ describe('MysqlAdapter migrateToSchema (dry-run)', () => {
   it('includes ENGINE and CHARSET in CREATE TABLE', async () => {
     const adapter = createMockedAdapter();
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => []);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => []);
 
     const target = makeSchemaIR([
       {
@@ -658,7 +658,7 @@ describe('MysqlAdapter type normalisation', () => {
    */
   function createMockedAdapter(): MysqlAdapter {
     const adapter = new MysqlAdapter();
-    (adapter as Record<string, unknown>).pool = {
+    (adapter as unknown as Record<string, unknown>).pool = {
       execute: mock(() => [[], []]),
       getConnection: mock(() => ({
         beginTransaction: mock(() => {}),
@@ -670,7 +670,7 @@ describe('MysqlAdapter type normalisation', () => {
       })),
       end: mock(() => {}),
     };
-    (adapter as Record<string, unknown>).database = 'testdb';
+    (adapter as unknown as Record<string, unknown>).database = 'testdb';
     return adapter;
   }
 
@@ -699,7 +699,7 @@ describe('MysqlAdapter type normalisation', () => {
       triggers: [],
     };
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
 
     const target: SchemaIR = {
       tables: [{
@@ -737,7 +737,7 @@ describe('MysqlAdapter type normalisation', () => {
       triggers: [],
     };
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
 
     const target: SchemaIR = {
       tables: [{
@@ -774,7 +774,7 @@ describe('MysqlAdapter type normalisation', () => {
       triggers: [],
     };
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
 
     const target: SchemaIR = {
       tables: [{
@@ -812,7 +812,7 @@ describe('MysqlAdapter type normalisation', () => {
       triggers: [],
     };
 
-    (adapter as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
+    (adapter as unknown as Record<string, unknown>).readCurrentSchema = mock(() => [currentUsers]);
 
     // Target comes from parsed DBML which may have 'varchar' (no length)
     const target: SchemaIR = {
@@ -865,7 +865,7 @@ integrationDescribe('MysqlAdapter integration (real MySQL)', () => {
     await tempAdapter.connect(baseUrl + '/mysql');
 
     // Create test database (hacky but works)
-    const pool = (tempAdapter as Record<string, unknown>).pool as { execute: (sql: string) => Promise<unknown> };
+    const pool = (tempAdapter as unknown as Record<string, unknown>).pool as { execute: (sql: string) => Promise<unknown> };
     await pool.execute(`CREATE DATABASE IF NOT EXISTS \`${testDbName}\` CHARACTER SET utf8mb4`);
     await tempAdapter.disconnect();
   });
@@ -878,7 +878,7 @@ integrationDescribe('MysqlAdapter integration (real MySQL)', () => {
         const baseUrl = dsn.replace(/\/[^/]*$/, '');
         const tempAdapter = new MysqlAdapter();
         await tempAdapter.connect(baseUrl + '/mysql');
-        const pool = (tempAdapter as Record<string, unknown>).pool as { execute: (sql: string) => Promise<unknown> };
+        const pool = (tempAdapter as unknown as Record<string, unknown>).pool as { execute: (sql: string) => Promise<unknown> };
         await pool.execute(`DROP DATABASE IF EXISTS \`${testDbName}\``);
         await tempAdapter.disconnect();
       } catch {
@@ -901,7 +901,7 @@ integrationDescribe('MysqlAdapter integration (real MySQL)', () => {
     const fullDsn = MYSQL_DSN!.replace(/\/[^/]*$/, `/${testDbName}`);
     await adapter.connect(fullDsn, { createIfNotExists: true });
 
-    const pool = (adapter as Record<string, unknown>).pool as { execute: (sql: string) => Promise<unknown> };
+    const pool = (adapter as unknown as Record<string, unknown>).pool as { execute: (sql: string) => Promise<unknown> };
 
     // Step 1: Create initial schema
     await pool.execute(`
@@ -1046,7 +1046,7 @@ integrationDescribe('MysqlAdapter integration (real MySQL)', () => {
     await adapter.connect(fullDsn, { createIfNotExists: true });
 
     // Create base table
-    const pool = (adapter as Record<string, unknown>).pool as { execute: (sql: string) => Promise<unknown> };
+    const pool = (adapter as unknown as Record<string, unknown>).pool as { execute: (sql: string) => Promise<unknown> };
     await pool.execute(`
       CREATE TABLE products (
         id INT AUTO_INCREMENT PRIMARY KEY,

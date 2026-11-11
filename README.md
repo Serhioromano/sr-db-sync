@@ -588,3 +588,29 @@ bun test
 ## License
 
 MIT — see [LICENSE](LICENSE) for details.
+
+## SQLite convergence guarantees
+
+SQLite migrations run in one transaction under a write lock acquired before
+schema introspection. A failure, including `foreign_key_check`, rolls back the
+whole plan. Changed column definitions are applied with a table rebuild;
+AUTOINCREMENT high-water marks and target triggers/indexes are restored.
+
+Snapshots preserve composite primary keys as DBML `Indexes { (...) [pk] }`,
+column/composite uniqueness, SQL defaults and CHECK constraints. Partial,
+expression and sorted indexes are preserved as exact `// @dbs:raw:CREATE INDEX`
+comments; CHECK constraints use `// @dbs:check:table:name:condition` comments.
+These comments are part of the executable schema. Unsupported SQLite extensions
+fail explicitly; raw extensions accept one `CREATE INDEX` statement only.
+Raw index SQL is not rewritten by the table-prefix option.
+
+For an unattended SQLite deployment, pass `allowDestructive: false` to
+`adapter.migrateToSchema(target, options)` to reject removed columns. The default
+CLI behavior still allows removals: inspect `--dry-run` before migrating.
+Renaming a column is not a data migration; a removed column's values are not
+implicitly copied to a new name. Take a backup and stop other application writers
+before schema changes. A schema rollback does not restore removed data.
+
+The runtime is still Bun. Applications using Node.js can invoke the Bun CLI at
+startup, after mounting their persistent database volume and before starting the
+application server. Image builds should not modify a deployed database.

@@ -396,7 +396,7 @@ export class MysqlAdapter implements DatabaseAdapter {
   }
 
   /** Execute a query and return rows. */
-  private async query<T>(sql: string, params?: unknown[]): Promise<T[]> {
+  private async query<T>(sql: string, params?: (string | number | null)[]): Promise<T[]> {
     const pool = this.ensurePool();
     const [rows] = await pool.execute(sql, params);
     return rows as T[];
